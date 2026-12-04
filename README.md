@@ -6,6 +6,12 @@ Yartchives combines public internship sources into one normalized feed, then use
 
 [**Live Demo**](https://kaamilbadami.github.io/yartchives) · [**How Apply Next works**](#apply-next)
 
+## Project overview
+
+Yartchives is a decision-support product for students navigating a fragmented internship market. It brings together opportunity data, checks its quality, and prioritizes applications so students can spend less time searching and more time making informed decisions.
+
+My focus is product direction, prioritization, data-quality requirements, workflow design, and acceptance criteria. Implementation and maintenance use AI-assisted development and automated validation, as described below.
+
 ## Why I built it
 
 Internship search is fragmented across employer sites, aggregators, spreadsheets, and student-maintained lists. Finding roles is only part of the problem; students still have to decide which opportunities are actually worth their time.
