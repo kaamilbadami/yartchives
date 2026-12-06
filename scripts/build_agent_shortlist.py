@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 MAX_FEED_AGE_HOURS = 6
 DEFAULT_DAYS = 21
 DEFAULT_LIMIT = 250
+MAX_ROLE_VARIANTS = 3
 ALLOWED_PROFILES = {"cs", "tech-business", "finance-econ", "engineering"}
 FOREIGN_LOCATION = re.compile(
     r"\b(?:India|Bengaluru|Hyderabad|Pune|Gurugram|Gurgaon|"
@@ -136,6 +137,8 @@ def build_export(feed, now=None, days=DEFAULT_DAYS, limit=DEFAULT_LIMIT, inspect
     )
     chosen = []
     seen = set()
+    role_counts = {}
+    suppressed_role_variants = 0
     for job in ordered:
         dedupe = (
             str(job.get("company") or "").casefold().strip(),
@@ -145,6 +148,17 @@ def build_export(feed, now=None, days=DEFAULT_DAYS, limit=DEFAULT_LIMIT, inspect
         if dedupe in seen:
             continue
         seen.add(dedupe)
+        # Keep representative location variants without letting one repeated
+        # employer/title consume the discovery export. The full feed is unchanged.
+        role_key = (
+            re.sub(r"[^\w]+", " ", str(job.get("company") or "").casefold()).strip(),
+            re.sub(r"[^\w]+", " ", str(job.get("title") or "").casefold()).strip(),
+            str(job.get("term") or "").casefold().strip(),
+        )
+        if role_counts.get(role_key, 0) >= MAX_ROLE_VARIANTS:
+            suppressed_role_variants += 1
+            continue
+        role_counts[role_key] = role_counts.get(role_key, 0) + 1
         record = {key: job[key] for key in FIELDS if key in job}
         record["date_basis"] = "posted_at" if timestamp(job.get("posted_at")) else "first_seen_only"
         evidence = relevant_inspection(job["id"], inspections)
@@ -160,7 +174,9 @@ def build_export(feed, now=None, days=DEFAULT_DAYS, limit=DEFAULT_LIMIT, inspect
         "source_content_hash": feed.get("content_hash"),
         "source_job_count": len(jobs),
         "eligible_recent_count": len(eligible),
-        "selection": {"max_age_days": days, "max_jobs": limit, "personalized": False},
+        "selection": {"max_age_days": days, "max_jobs": limit, "personalized": False,
+                      "max_role_variants": MAX_ROLE_VARIANTS,
+                      "suppressed_role_variants_encountered": suppressed_role_variants},
         "caveat": "Discovery metadata only. Verify live application availability and applicant requirements with employer; not a personalized or confirmed-open list.",
         "jobs": chosen,
     }

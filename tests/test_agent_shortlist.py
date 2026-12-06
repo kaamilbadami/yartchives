@@ -86,6 +86,33 @@ class AgentShortlistTests(unittest.TestCase):
         self.assertEqual(len(result["jobs"]), 3)
         self.assertEqual(len({j["url"] for j in result["jobs"]}), 3)
 
+    def test_role_variants_do_not_crowd_out_distinct_opportunities(self):
+        jobs = [
+            sample_job(str(i), company="Example", title="Finance Intern",
+                       location=f"City {i}")
+            for i in range(20)
+        ]
+        jobs += [
+            sample_job("audit", title="Internal Audit Intern"),
+            sample_job("other", company="Other", title="Finance Intern"),
+            sample_job("fall", title="Finance Intern", term="Fall 2027"),
+        ]
+        result = build_export(self.feed(jobs), now=NOW, limit=6)
+        self.assertEqual([j["id"] for j in result["jobs"]],
+                         ["0", "1", "2", "audit", "other", "fall"])
+        self.assertEqual(result["eligible_recent_count"], 23)
+        self.assertEqual(result["selection"]["suppressed_role_variants_encountered"], 17)
+
+    def test_role_variant_cap_normalizes_case_and_punctuation(self):
+        jobs = [
+            sample_job("a", title="Finance Intern"),
+            sample_job("b", title="finance intern", company=" EXAMPLE "),
+            sample_job("c", title="Finance - Intern"),
+            sample_job("d", title="FINANCE INTERN"),
+        ]
+        result = build_export(self.feed(jobs), now=NOW, limit=10)
+        self.assertEqual([j["id"] for j in result["jobs"]], ["a", "b", "c"])
+
 
 if __name__ == "__main__":
     unittest.main()
