@@ -1,0 +1,94 @@
+name: One-time employer directory import
+on:
+  push:
+    branches: [manual/employer-directory-import]
+    paths: [.github/workflows/one-time-employer-directory.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and consolidate public directories
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, json, io, urllib.request, urllib.parse, collections, pathlib, datetime
+          out = pathlib.Path('employer-import-output')
+          out.mkdir(exist_ok=True)
+          rows = {}
+          unresolved = []
+          counts = collections.Counter()
+          def key(url):
+              p = urllib.parse.urlsplit(url.strip())
+              if p.scheme not in ('http','https') or not p.hostname:
+                  return ''
+              host = p.hostname.lower()
+              if host in ('boards.greenhouse.io','job-boards.greenhouse.io'):
+                  host = 'boards.greenhouse.io'
+              return urllib.parse.urlunsplit(('https',host,p.path.rstrip('/'),p.query,''))
+          def add(name,url,ats,source,api='',slug='',jobs=''):
+              k = key(url)
+              if not k:
+                  counts[source + ':missing_or_invalid_url'] += 1
+                  if name:
+                      unresolved.append(dict(company_name=name,source=source))
+                  return
+              counts[source + ':accepted_rows'] += 1
+              row = rows.setdefault(k,dict(company_name='',board_url=url,ats='',api_url='',slug='',historical_open_jobs='',sources=[],verification_status='unverified_candidate'))
+              for field,value in [('company_name',name),('ats',ats),('api_url',api),('slug',slug),('historical_open_jobs',jobs)]:
+                  if value and not row[field]:
+                      row[field] = value
+              if source not in row['sources']:
+                  row['sources'].append(source)
+          def get(url):
+              req = urllib.request.Request(url,headers={'User-Agent':'Yartchives-directory-import/1.0'})
+              with urllib.request.urlopen(req,timeout=90) as f:
+                  return f.read()
+          existing = json.loads(pathlib.Path('employer_universe.json').read_text())
+          for e in existing['employers']:
+              add(e['name'],e.get('careers_url') or '',e.get('careers_platform') or '', 'yartchives')
+          manifest = {}
+          for repo in ['storesignalhq/ats-job-boards','Vera-001/ats-career-page-urls']:
+              meta = json.loads(get('https://huggingface.co/api/datasets/'+repo))
+              license = meta.get('cardData',{}).get('license')
+              if license != 'cc-by-4.0' and 'license:cc-by-4.0' not in meta.get('tags',[]):
+                  raise ValueError('Unexpected license: '+repo)
+              rev = meta['sha']
+              paths = [s['rfilename'] for s in meta['siblings'] if s['rfilename'].endswith('.csv')]
+              if not paths:
+                  raise ValueError('No CSV: '+repo)
+              manifest[repo] = dict(revision=rev,license='CC BY 4.0',url='https://huggingface.co/datasets/'+repo,files=paths)
+              for path in paths:
+                  raw = get('https://huggingface.co/datasets/'+repo+'/resolve/'+rev+'/'+urllib.parse.quote(path))
+                  reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig')))
+                  expected = {'canonical_url','ats_platform'} if repo.startswith('Vera') else {'company_name','board_url','ats','api_url','slug','open_jobs'}
+                  if not expected.issubset(reader.fieldnames or []):
+                      raise ValueError('Unexpected columns: '+str(reader.fieldnames))
+                  for r in reader:
+                      add(r.get('company_name',''),r.get('board_url') or r.get('canonical_url') or '',r.get('ats') or r.get('ats_platform') or '',repo,r.get('api_url',''),r.get('slug',''),r.get('open_jobs',''))
+          assert len(rows) > 10000, 'Unexpectedly small import'
+          data = sorted(rows.values(),key=lambda r: (not bool(r['company_name']),r['company_name'].casefold(),r['board_url']))
+          for r in data:
+              r['sources'] = ';'.join(r['sources'])
+          with (out/'career-boards.csv').open('w',newline='',encoding='utf-8') as f:
+              w=csv.DictWriter(f,fieldnames=list(data[0]))
+              w.writeheader()
+              w.writerows(data)
+          with (out/'unresolved-employers.csv').open('w',newline='',encoding='utf-8') as f:
+              w=csv.DictWriter(f,fieldnames=['company_name','source'])
+              w.writeheader()
+              w.writerows(unresolved)
+          report=dict(created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),source_counts=dict(counts),unique_board_urls=len(data),named_board_rows=sum(bool(r['company_name']) for r in data),unresolved_employer_rows=len(unresolved),sources=manifest,notes='URL-level deduplication, not unique employer count. Source records are normalized and merged; URLs, names, historical counts, US relevance, and internship availability are not independently verified. CC BY 4.0 source attribution preserved; license https://creativecommons.org/licenses/by/4.0/.')
+          (out/'manifest.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consolidated-employer-directory
+          path: employer-import-output/
+          retention-days: 30
+          if-no-files-found: error
